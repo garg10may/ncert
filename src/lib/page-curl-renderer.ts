@@ -96,7 +96,7 @@ export function createPageCurl(canvas: HTMLCanvasElement, shadow: HTMLCanvasElem
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
     gl.frontFace(options.forward ? gl.CW : gl.CCW);
     const sign = options.forward ? 1 : -1;
-    const pageWidth = options.width / 2 - 1;
+    const pageWidth = options.width / 2;
     const aspect = options.height / pageWidth;
     const shadowContext = shadow.getContext("2d");
     return {
@@ -106,7 +106,7 @@ export function createPageCurl(canvas: HTMLCanvasElement, shadow: HTMLCanvasElem
           const u = col / COLUMNS, v = row / ROWS;
           const point = curlPoint(u, v, progress, aspect);
           const offset = (row * (COLUMNS + 1) + col) * STRIDE;
-          vertices.set([sign * (point.x * pageWidth + Math.cos(Math.PI * progress)) * 2 / options.width,
+          vertices.set([sign * point.x,
             1 - point.y * pageWidth * 2 / options.height, -point.z / 2,
             options.forward ? u : 1 - u, v, point.angle], offset);
         }
@@ -136,7 +136,13 @@ export function createPageCurl(canvas: HTMLCanvasElement, shadow: HTMLCanvasElem
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices);
         gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
       },
-      dispose() { resources.reverse().forEach((dispose) => dispose()); gl.getExtension("WEBGL_lose_context")?.loseContext(); },
+      dispose() {
+        resources.reverse().forEach((dispose) => dispose());
+        // Strict Mode immediately reattaches the same canvas after effect cleanup.
+        queueMicrotask(() => {
+          if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
+        });
+      },
     };
   } catch {
     resources.reverse().forEach((dispose) => dispose());

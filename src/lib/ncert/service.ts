@@ -21,10 +21,17 @@ const CACHE_DIR = process.env.NCERT_CACHE_DIR
     ? path.join(tmpdir(), "ncert-cache")
     : path.join(process.cwd(), ".ncert-cache");
 
-const manifestCache = new Map<string, Promise<NcertBookManifest>>();
+// Share direct chapter requests across Next's separately bundled route handlers.
+type AssetCache = Map<string, Promise<NcertAssetPayload | undefined>>;
+const processCache = globalThis as typeof globalThis & {
+  ncertCovers?: AssetCache;
+  ncertEntries?: AssetCache;
+  ncertDirectManifests?: Map<string, Promise<NcertBookManifest>>;
+};
+const manifestCache = processCache.ncertDirectManifests ??= new Map<string, Promise<NcertBookManifest>>();
 const compiledBookCache = new Map<string, Promise<Buffer>>();
-const coverCache = new Map<string, Promise<NcertAssetPayload | undefined>>();
-const entryAssetCache = new Map<string, Promise<NcertAssetPayload | undefined>>();
+const coverCache = processCache.ncertCovers ??= new Map<string, Promise<NcertAssetPayload | undefined>>();
+const entryAssetCache = processCache.ncertEntries ??= new Map<string, Promise<NcertAssetPayload | undefined>>();
 
 const SECTION_LABELS: Record<string, string> = {
   a1: "Answers I",
@@ -337,6 +344,13 @@ async function appendAsset(mergedPdf: PDFDocument, asset: NcertAssetPayload): Pr
   }
 
   throw new NcertServiceError(`Unsupported NCERT asset type: ${asset.contentType}`, 500);
+}
+
+export async function asSectionPdf(asset: NcertAssetPayload): Promise<NcertAssetPayload> {
+  if (asset.contentType === "application/pdf") return asset;
+  const pdf = await PDFDocument.create();
+  await appendAsset(pdf, asset);
+  return { ...asset, bytes: await pdf.save(), contentType: "application/pdf" };
 }
 
 async function buildCompiledBook(bookId: string): Promise<Buffer> {

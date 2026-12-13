@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, LoaderCircle, X } from "lucide-react";
+import { Download, LoaderCircle, House } from "lucide-react";
 
 import { NcertBookReader } from "@/components/ncert-book-reader";
 import {
@@ -35,17 +35,18 @@ export function NcertReaderOverlay({
           <DialogDescription className="sr-only">
             Read {book.title}, {book.classLabel}. Choose a reading layout, open the contents, or use the arrow keys to turn pages.
           </DialogDescription>
-          <NcertBookReader book={book} key={book.id} actions={<>
+          <NcertBookReader book={book} key={book.id} downloadAction={
             <button type="button" className="reader-icon-button reader-download" disabled={isDownloading}
               onClick={() => onDownload(book)}
               aria-label={isDownloading ? "Preparing PDF download" : "Download PDF"}
               title={isDownloading ? "Preparing PDF download" : "Download PDF"}>
               {isDownloading ? <LoaderCircle size={17} className="animate-spin" /> : <Download size={17} />}
             </button>
+          } closeAction={
             <DialogClose asChild>
-              <button type="button" className="reader-icon-button reader-close" aria-label={`Close ${book.title}`} title="Back to bookshelf (Esc)"><X size={19} /></button>
+              <button type="button" className="reader-icon-button reader-close" aria-label={`Close ${book.title}`} title="Back to bookshelf (Esc)"><House size={21} /></button>
             </DialogClose>
-          </>} />
+          } />
         </> : null}
       </DialogContent>
     </Dialog>

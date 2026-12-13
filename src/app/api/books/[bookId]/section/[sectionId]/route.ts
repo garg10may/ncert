@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { createNcertErrorResponse } from "@/lib/ncert/route-response";
-import { getSectionAsset } from "@/lib/ncert/service";
+import { asSectionPdf, getSectionAsset } from "@/lib/ncert/service";
 
 export const runtime = "nodejs";
 
@@ -11,11 +11,13 @@ export async function GET(
 ) {
   try {
     const { bookId, sectionId } = await context.params;
-    const asset = await getSectionAsset(bookId, sectionId);
+    const source = await getSectionAsset(bookId, sectionId);
+    const asset = new URL(_request.url).searchParams.get("pdf") === "1"
+      ? await asSectionPdf(source) : source;
 
     return new NextResponse(new Uint8Array(asset.bytes), {
       headers: {
-        "cache-control": "no-store",
+        "cache-control": "private, max-age=3600",
         "content-type": asset.contentType,
       },
     });
