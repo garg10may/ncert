@@ -84,6 +84,53 @@ function getErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+function formatFileSize(bytes: number) {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function readPdfResponse(
+  response: Response,
+  onProgress: (loaded: number, total: number | null) => void,
+) {
+  const totalHeader = Number(response.headers.get("content-length"));
+  const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : null;
+  const reader = response.body?.getReader();
+
+  if (!reader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    onProgress(bytes.byteLength, total);
+    return bytes;
+  }
+
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, total);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 function isRenderCancelledError(error: unknown) {
   return error instanceof Error && error.name === "RenderingCancelledException";
 }
@@ -478,6 +525,8 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfState, setPdfState] = useState<ReaderLoadState>(book ? "loading" : "idle");
+  const [pdfTransfer, setPdfTransfer] = useState<{ loaded: number; total: number | null } | null>(null);
+  const [pdfLoadingStage, setPdfLoadingStage] = useState<"download" | "open">("download");
   const [zoom, setZoom] = useState(1);
   const [pageSpacing, setPageSpacing] = useState(0);
   const [pageCrop, setPageCrop] = useState(0);
@@ -638,7 +687,11 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
             throw new Error(payload?.error ?? `Could not load this book (HTTP ${response.status}).`);
           }
 
-          data = new Uint8Array(await response.arrayBuffer());
+          setPdfLoadingStage("download");
+          setPdfTransfer({ loaded: 0, total: null });
+          data = await readPdfResponse(response, (loaded, total) => {
+            if (!cancelled) setPdfTransfer({ loaded, total });
+          });
           if (cancelled) {
             return null;
           }
@@ -647,6 +700,8 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
           updateCachedBook(bookId, { pdfData: data });
         }
 
+        setPdfTransfer(null);
+        setPdfLoadingStage("open");
         loadingTask = getDocument({
           data: data.slice(),
           wasmUrl: PDFJS_WASM_URL,
@@ -686,6 +741,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
         } catch { /* Reading remains available when browser storage is disabled. */ }
         pdfDocumentRef.current = nextDocument;
         setPdfDocument(nextDocument);
+        setPdfTransfer(null);
         setPdfState("ready");
       })
       .catch((error) => {
@@ -988,7 +1044,17 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
             {manifestState === "error" || pdfState === "error" ? (
               <ReaderMessageState title="Couldn’t open this book" description={manifestError ?? pdfError ?? "Please close the reader and try again."} />
             ) : !ready ? (
-              <div className="reader-loading" role="status"><BookOpen size={30} strokeWidth={1.25} /><span>Opening your book</span><LoaderCircle size={16} className="animate-spin" /></div>
+              <div className="reader-loading" role="status">
+                <BookOpen size={30} strokeWidth={1.25} />
+                <span>
+                  {manifestState === "loading"
+                    ? "Finding the book’s chapters…"
+                    : pdfTransfer
+                      ? `Downloading book${pdfTransfer.total ? ` · ${Math.min(100, Math.round((pdfTransfer.loaded / pdfTransfer.total) * 100))}%` : ` · ${formatFileSize(pdfTransfer.loaded)}`}`
+                      : pdfLoadingStage === "open" ? "Opening pages…" : "Preparing your book…"}
+                </span>
+                <LoaderCircle size={16} className="animate-spin" />
+              </div>
             ) : pdfDocument ? (
               <div className={cn("reader-pages", mode === "scroll" ? "reader-pages-scroll" : "reader-pages-paged",
                 mode === "spread" && firstPage > 1 && lastPage > firstPage && "reader-pages-spread",

@@ -114,7 +114,12 @@ export function inferContentType(name: string): string {
   return "application/pdf";
 }
 
-function requestBuffer(url: string, redirects = 0, attempts = 0): Promise<Buffer> {
+function requestBuffer(
+  url: string,
+  redirects = 0,
+  attempts = 0,
+  received = Buffer.alloc(0),
+): Promise<Buffer> {
   if (redirects > 5) {
     return Promise.reject(new NcertServiceError(`Too many redirects while requesting ${url}`, 502));
   }
@@ -130,7 +135,9 @@ function requestBuffer(url: string, redirects = 0, attempts = 0): Promise<Buffer
         path: `${target.pathname}${target.search}`,
         port: target.port ? Number(target.port) : undefined,
         protocol: target.protocol,
-        headers: NCERT_HEADERS,
+        headers: received.length > 0
+          ? { ...NCERT_HEADERS, range: `bytes=${received.length}-` }
+          : NCERT_HEADERS,
         ...(target.hostname === "ncert.nic.in" ? { ca: NCERT_CA_CERTIFICATES } : {}),
       },
       (response) => {
@@ -139,7 +146,7 @@ function requestBuffer(url: string, redirects = 0, attempts = 0): Promise<Buffer
 
         if (statusCode >= 300 && statusCode < 400 && location) {
           response.resume();
-          resolve(requestBuffer(new URL(location, target).toString(), redirects + 1));
+          resolve(requestBuffer(new URL(location, target).toString(), redirects + 1, attempts, received));
           return;
         }
 
@@ -159,26 +166,76 @@ function requestBuffer(url: string, redirects = 0, attempts = 0): Promise<Buffer
           return;
         }
 
+        if (received.length > 0 && statusCode !== 206) {
+          response.resume();
+          reject(new NcertServiceError(`NCERT did not resume the interrupted download for ${url}`, 502));
+          return;
+        }
+
         const chunks: Buffer[] = [];
+        let settled = false;
+
+        const retryInterruptedDownload = (error: Error) => {
+          if (settled) return;
+          settled = true;
+
+          const partial = Buffer.concat([received, ...chunks]);
+          if (attempts >= 12) {
+            reject(new NcertServiceError(`NCERT download was interrupted for ${url}`, 502, { cause: error }));
+            return;
+          }
+
+          resolve(requestBuffer(url, redirects, attempts + 1, partial));
+        };
+
         response.on("data", (chunk) => {
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
-        response.on("end", () => resolve(Buffer.concat(chunks)));
+        response.on("end", () => {
+          if (settled) return;
+          settled = true;
+
+          const complete = Buffer.concat([received, ...chunks]);
+          const contentRange = response.headers["content-range"];
+          const rangeTotal = typeof contentRange === "string" ? Number(contentRange.split("/").at(-1)) : NaN;
+          const contentLength = Number(response.headers["content-length"]);
+          const expectedLength = Number.isFinite(rangeTotal)
+            ? rangeTotal
+            : Number.isFinite(contentLength) && contentLength > 0
+              ? received.length + contentLength
+              : null;
+
+          if (expectedLength !== null && complete.length < expectedLength) {
+            if (attempts >= 12) {
+              reject(new NcertServiceError(`NCERT download was incomplete for ${url}`, 502));
+              return;
+            }
+            resolve(requestBuffer(url, redirects, attempts + 1, complete));
+            return;
+          }
+
+          resolve(complete);
+        });
+        response.on("aborted", () => retryInterruptedDownload(new Error("NCERT response was aborted.")));
+        response.on("error", retryInterruptedDownload);
+        response.on("close", () => {
+          if (!response.complete) {
+            retryInterruptedDownload(new Error("NCERT response closed before completion."));
+          }
+        });
       },
     );
 
     request.on("error", (error) => {
-      if (
-        attempts < 2 &&
-        error instanceof Error &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ECONNRESET"
-      ) {
-        resolve(requestBuffer(url, redirects, attempts + 1));
+      if (attempts < 12) {
+        resolve(requestBuffer(url, redirects, attempts + 1, received));
         return;
       }
 
       reject(new NcertServiceError(`NCERT request failed for ${url}`, 502, { cause: error }));
+    });
+    request.setTimeout(20_000, () => {
+      request.destroy(new Error(`NCERT request timed out for ${url}`));
     });
     request.end();
   });
