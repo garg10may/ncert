@@ -41,7 +41,7 @@ export type NcertManifestSection = {
   id: string;
   label: string;
   href: string;
-  sourceType: "asset" | "zip-entry";
+  sourceType: "asset" | "remote-pdf";
   includeInFullBook: boolean;
   kind: "cover" | "content" | "supplement";
   pageCount: number;
@@ -57,7 +57,7 @@ export type NcertBookManifest = {
   warnings: string[];
   sourceSummary: {
     zipHref: string;
-    coverSource: "none" | "external-asset" | "zip-entry";
+    coverSource: "none" | "external-asset";
     sectionCount: number;
   };
 };

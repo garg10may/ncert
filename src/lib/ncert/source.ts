@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import tls from "node:tls";
 import { Buffer } from "node:buffer";
+import path from "node:path";
 
 import JSZip from "jszip";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
@@ -78,6 +79,7 @@ export type NcertSourceClient = {
   mode: "fixture" | "live";
   getArchive(book: NcertCatalogBook): Promise<NcertArchivePayload>;
   getCoverAsset(book: NcertCatalogBook): Promise<NcertAssetPayload | undefined>;
+  getEntryAsset(book: NcertCatalogBook, entryName: string): Promise<NcertAssetPayload | undefined>;
 };
 
 type FixtureDefinition = {
@@ -364,6 +366,22 @@ const liveSourceClient: NcertSourceClient = {
 
     return undefined;
   },
+  async getEntryAsset(book, entryName) {
+    const url = `${NCERT_BASE_URL}/textbook/pdf/${encodeURIComponent(path.posix.basename(entryName))}`;
+    try {
+      const bytes = await requestBuffer(url);
+      return {
+        bytes: new Uint8Array(bytes),
+        contentType: inferContentType(entryName),
+        url,
+      };
+    } catch (error) {
+      if (error instanceof NcertServiceError && error.statusCode === 404) {
+        return undefined;
+      }
+      throw error;
+    }
+  },
 };
 
 const fixtureSourceClient: NcertSourceClient = {
@@ -391,6 +409,17 @@ const fixtureSourceClient: NcertSourceClient = {
       bytes: definition.cover.bytes,
       contentType: definition.cover.contentType,
       url: `${NCERT_BASE_URL}/textbook/pdf/${book.routeKey}cc.${definition.cover.extension}`,
+    };
+  },
+  async getEntryAsset(book, entryName) {
+    const definition = await getFixtureDefinition(book);
+    const entry = definition.entries.find(({ name }) => name === entryName);
+    if (!entry) return undefined;
+
+    return {
+      bytes: entry.bytes,
+      contentType: inferContentType(entryName),
+      url: `${getZipUrl(book)}#${entryName}`,
     };
   },
 };

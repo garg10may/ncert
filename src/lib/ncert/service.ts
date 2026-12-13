@@ -3,7 +3,6 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import sanitizeFilename from "sanitize-filename";
 
@@ -12,7 +11,6 @@ import { getNcertCatalogBook } from "@/lib/ncert/catalog";
 import {
   getNcertSourceClient,
   getZipUrl,
-  inferContentType,
   type NcertAssetPayload,
 } from "@/lib/ncert/source";
 import type { NcertBookManifest, NcertCatalogBook, NcertManifestSection } from "@/lib/ncert/types";
@@ -23,10 +21,10 @@ const CACHE_DIR = process.env.NCERT_CACHE_DIR
     ? path.join(tmpdir(), "ncert-cache")
     : path.join(process.cwd(), ".ncert-cache");
 
-const archiveCache = new Map<string, Promise<JSZip>>();
 const manifestCache = new Map<string, Promise<NcertBookManifest>>();
 const compiledBookCache = new Map<string, Promise<Buffer>>();
 const coverCache = new Map<string, Promise<NcertAssetPayload | undefined>>();
+const entryAssetCache = new Map<string, Promise<NcertAssetPayload | undefined>>();
 
 const SECTION_LABELS: Record<string, string> = {
   a1: "Answers I",
@@ -54,32 +52,6 @@ const SECTION_LABELS: Record<string, string> = {
   wc: "Worksheet",
 };
 
-const SECTION_ORDER_WEIGHTS: Record<string, number> = {
-  cc: 0,
-  ps: 10,
-  bt: 200,
-  ex: 210,
-  pp: 215,
-  pr: 220,
-  ax: 225,
-  ix: 230,
-  rf: 235,
-  qa: 240,
-  lp: 245,
-  er: 250,
-  mg: 255,
-  sm: 260,
-  tn: 265,
-  wc: 270,
-  gl: 275,
-  gs: 276,
-  in: 277,
-  sk: 278,
-  an: 290,
-  a1: 291,
-  a2: 292,
-};
-
 function getBookOrThrow(bookId: string): NcertCatalogBook {
   const book = getNcertCatalogBook(bookId);
   if (!book) {
@@ -90,10 +62,10 @@ function getBookOrThrow(bookId: string): NcertCatalogBook {
 }
 
 export function resetNcertServiceCaches() {
-  archiveCache.clear();
   manifestCache.clear();
   compiledBookCache.clear();
   coverCache.clear();
+  entryAssetCache.clear();
 }
 
 function getSourceCacheKey(bookId: string): string {
@@ -144,63 +116,51 @@ function getSectionLabel(book: NcertCatalogBook, entryName: string): string {
   return SECTION_LABELS[suffix] ?? `Section ${suffix.toUpperCase()}`;
 }
 
-function compareArchiveEntries(
-  book: NcertCatalogBook,
-  leftName: string,
-  rightName: string,
-): number {
-  const leftSuffix = getEntrySuffix(book, leftName);
-  const rightSuffix = getEntrySuffix(book, rightName);
-  const leftChapterNumber = /^\d{2}$/.test(leftSuffix) ? Number(leftSuffix) : null;
-  const rightChapterNumber = /^\d{2}$/.test(rightSuffix) ? Number(rightSuffix) : null;
-
-  const leftWeight = leftChapterNumber === null ? (SECTION_ORDER_WEIGHTS[leftSuffix] ?? 280) : 20;
-  const rightWeight = rightChapterNumber === null ? (SECTION_ORDER_WEIGHTS[rightSuffix] ?? 280) : 20;
-
-  if (leftWeight !== rightWeight) {
-    return leftWeight - rightWeight;
-  }
-
-  if (leftChapterNumber !== null && rightChapterNumber !== null && leftChapterNumber !== rightChapterNumber) {
-    return leftChapterNumber - rightChapterNumber;
-  }
-
-  return leftName.localeCompare(rightName, undefined, { numeric: true });
-}
-
 type SectionAssetTarget = Pick<NcertManifestSection, "href" | "sourceType">;
 type SectionDraft = Omit<NcertManifestSection, "pageCount" | "startPage">;
 
-async function getArchiveBookData(bookId: string) {
-  const book = getBookOrThrow(bookId);
-  const archive = await getBookArchive(bookId);
-  const archiveEntries = Object.values(archive.files)
-    .filter((entry) => !entry.dir)
-    .sort((left, right) => compareArchiveEntries(book, left.name, right.name));
-  const archiveHasCover = archiveEntries.some((entry) => getEntrySuffix(book, entry.name) === "cc");
-  const cover = archiveHasCover ? undefined : await getCoverAsset(bookId);
-
-  return { archive, archiveEntries, archiveHasCover, book, cover };
-}
-
-async function getBookArchive(bookId: string): Promise<JSZip> {
-  const cacheKey = getSourceCacheKey(bookId);
-  const cached = archiveCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
+async function getEntryAsset(bookId: string, entryName: string): Promise<NcertAssetPayload | undefined> {
+  const cacheKey = `${getSourceCacheKey(bookId)}:${entryName}`;
+  const cached = entryAssetCache.get(cacheKey);
+  if (cached) return cached;
 
   const book = getBookOrThrow(bookId);
-  const archivePromise = getNcertSourceClient()
-    .getArchive(book)
-    .then((archivePayload) => JSZip.loadAsync(archivePayload.bytes))
+  const assetPromise = getNcertSourceClient()
+    .getEntryAsset(book, entryName)
     .catch((error) => {
-      archiveCache.delete(cacheKey);
+      entryAssetCache.delete(cacheKey);
       throw toNcertServiceError(error);
     });
 
-  archiveCache.set(cacheKey, archivePromise);
-  return archivePromise;
+  entryAssetCache.set(cacheKey, assetPromise);
+  return assetPromise;
+}
+
+async function getDirectBookData(bookId: string) {
+  const book = getBookOrThrow(bookId);
+  const chapterRange = book.routeQuery.match(/=(\d+)-(\d+)/);
+  if (!chapterRange) {
+    throw new NcertServiceError(`Could not determine the chapter range for ${book.title}.`, 500);
+  }
+
+  const firstChapter = Number(chapterRange[1]) + 1;
+  const lastChapter = Number(chapterRange[2]);
+  const entryNames = [
+    `${book.routeKey}ps.pdf`,
+    ...Array.from({ length: Math.max(0, lastChapter - firstChapter + 1) }, (_, index) =>
+      `${book.routeKey}${String(firstChapter + index).padStart(2, "0")}.pdf`),
+  ];
+  const [cover, entries] = await Promise.all([
+    getCoverAsset(bookId),
+    Promise.all(entryNames.map((entryName) => getEntryAsset(bookId, entryName))),
+  ]);
+  const entryAssets = entries.filter((asset): asset is NcertAssetPayload => Boolean(asset));
+
+  if (!entryAssets.length) {
+    throw new NcertServiceError(`No chapter PDFs are available for ${book.title}.`, 404);
+  }
+
+  return { book, cover, entryAssets };
 }
 
 async function getCoverAsset(bookId: string): Promise<NcertAssetPayload | undefined> {
@@ -244,17 +204,11 @@ async function loadSectionAsset(
     return cover;
   }
 
-  const archive = await getBookArchive(bookId);
-  const file = archive.file(section.href);
-  if (!file) {
+  const asset = await getEntryAsset(bookId, section.href);
+  if (!asset) {
     throw new NcertServiceError(`Missing archive entry ${section.href} for ${bookId}`, 404);
   }
-
-  return {
-    bytes: await file.async("uint8array"),
-    contentType: inferContentType(section.href),
-    url: `${getZipUrl(getBookOrThrow(bookId))}#${section.href}`,
-  };
+  return asset;
 }
 
 async function getAssetPageCount(asset: NcertAssetPayload): Promise<number> {
@@ -267,14 +221,10 @@ async function getAssetPageCount(asset: NcertAssetPayload): Promise<number> {
 }
 
 async function buildBookManifest(bookId: string): Promise<NcertBookManifest> {
-  const { archiveEntries, archiveHasCover, book, cover } = await getArchiveBookData(bookId);
+  const { book, cover, entryAssets } = await getDirectBookData(bookId);
   const warnings: string[] = [];
   const sectionDrafts: SectionDraft[] = [];
-  const coverSource: NcertBookManifest["sourceSummary"]["coverSource"] = archiveHasCover
-    ? "zip-entry"
-    : cover
-      ? "external-asset"
-      : "none";
+  const coverSource: NcertBookManifest["sourceSummary"]["coverSource"] = cover ? "external-asset" : "none";
 
   if (cover) {
     sectionDrafts.push({
@@ -288,28 +238,30 @@ async function buildBookManifest(bookId: string): Promise<NcertBookManifest> {
   }
 
   sectionDrafts.push(
-    ...archiveEntries.map((entry, index) => {
-      const suffix = getEntrySuffix(book, entry.name);
+    ...entryAssets.map((asset, index) => {
+      const entryName = path.posix.basename(new URL(asset.url).pathname);
+      const suffix = getEntrySuffix(book, entryName);
       if (!SECTION_LABELS[suffix] && !/^\d{2}$/.test(suffix) && suffix !== "cc") {
         warnings.push(`Unmapped section suffix ${suffix.toUpperCase()} was included as a supplement.`);
       }
 
       return {
         id: `${String(index + 1).padStart(2, "0")}-${suffix}`,
-        label: getSectionLabel(book, entry.name),
-        href: entry.name,
-        sourceType: "zip-entry" as const,
+        label: getSectionLabel(book, entryName),
+        href: entryName,
+        sourceType: "remote-pdf" as const,
         includeInFullBook: true,
-        kind: getSectionKind(book, entry.name),
+        kind: getSectionKind(book, entryName),
       };
     }),
   );
 
+  const sectionAssets = [...(cover ? [cover] : []), ...entryAssets];
   const sections: NcertManifestSection[] = [];
   let nextStartPage = 1;
 
-  for (const section of sectionDrafts) {
-    const asset = await loadSectionAsset(bookId, section);
+  for (const [index, section] of sectionDrafts.entries()) {
+    const asset = sectionAssets[index];
     const pageCount = await getAssetPageCount(asset);
 
     sections.push({
@@ -322,7 +274,7 @@ async function buildBookManifest(bookId: string): Promise<NcertBookManifest> {
   }
 
   if (coverSource === "none") {
-    warnings.push("This book does not expose a separate cover asset, so preview starts with the first archive section.");
+    warnings.push("This book does not expose a separate cover asset, so preview starts with the first chapter PDF.");
   }
 
   return {
@@ -331,9 +283,9 @@ async function buildBookManifest(bookId: string): Promise<NcertBookManifest> {
     zipHref: getZipUrl(book),
     sections,
     assemblyNotes: [
-      "Compiled PDFs are merged from the official NCERT complete-book zip in archive order.",
-      "When NCERT exposes a standalone cover outside the zip, it is prepended to the merged PDF.",
-      "QR-code instructions and rationalised-content notices are not part of the official complete-book archive, so they are intentionally excluded here.",
+      "The reader uses NCERT's standalone chapter PDFs and merges them in book order.",
+      "When NCERT exposes a standalone cover, it is prepended to the chapters.",
+      "Only the prelims and numbered chapters listed for this book are included.",
     ],
     warnings,
     sourceSummary: {
@@ -388,11 +340,11 @@ async function appendAsset(mergedPdf: PDFDocument, asset: NcertAssetPayload): Pr
 }
 
 async function buildCompiledBook(bookId: string): Promise<Buffer> {
-  const { archive, archiveEntries, book, cover } = await getArchiveBookData(bookId);
+  const { book, cover, entryAssets } = await getDirectBookData(bookId);
   const sourceMode = getNcertSourceClient().mode;
   let useDiskCache = sourceMode === "live";
   const signature = createHash("sha256")
-    .update(JSON.stringify({ entries: archiveEntries.map(({ name }) => name), cover: cover?.url ?? null }))
+    .update(JSON.stringify({ entries: entryAssets.map(({ url }) => url), cover: cover?.url ?? null }))
     .digest("hex")
     .slice(0, 16);
   const cachePath = getCompiledBookPath(book.id, signature);
@@ -421,16 +373,7 @@ async function buildCompiledBook(bookId: string): Promise<Buffer> {
       await appendAsset(mergedPdf, cover);
     }
 
-    for (const entry of archiveEntries) {
-      const file = archive.file(entry.name);
-      if (!file) {
-        throw new NcertServiceError(`Missing archive entry ${entry.name} for ${bookId}`, 404);
-      }
-      const asset: NcertAssetPayload = {
-        bytes: await file.async("uint8array"),
-        contentType: inferContentType(entry.name),
-        url: `${getZipUrl(book)}#${entry.name}`,
-      };
+    for (const asset of entryAssets) {
       await appendAsset(mergedPdf, asset);
     }
 
