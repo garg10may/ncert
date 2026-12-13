@@ -520,7 +520,7 @@ const READING_MODES = [
 export function NcertBookReader({ book, className, actions }: NcertBookReaderProps) {
   const [manifest, setManifest] = useState<NcertBookManifest | null>(null);
   const [manifestError, setManifestError] = useState<string | null>(null);
-  const [manifestState, setManifestState] = useState<ReaderLoadState>(book ? "loading" : "idle");
+  const [manifestState, setManifestState] = useState<ReaderLoadState>("idle");
   const [indexOpen, setIndexOpen] = useState(false);
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -586,7 +586,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
   }, []);
 
   useEffect(() => {
-    if (!bookId) {
+    if (!bookId || !indexOpen) {
       return;
     }
 
@@ -599,6 +599,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
 
     let cancelled = false;
     const abortController = new AbortController();
+    setManifestState("loading");
 
     void fetch(`/api/books/${bookId}/manifest`, {
       cache: "no-store",
@@ -634,7 +635,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
       cancelled = true;
       abortController.abort();
     };
-  }, [bookId]);
+  }, [bookId, indexOpen]);
 
   useEffect(() => {
     return () => {
@@ -845,7 +846,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
   };
 
   useEffect(() => {
-    if (!viewerElement || mode !== "scroll" || pdfState !== "ready" || manifestState !== "ready" || pendingScrollPage.current === null) return;
+    if (!viewerElement || mode !== "scroll" || pdfState !== "ready" || pendingScrollPage.current === null) return;
     const page = pendingScrollPage.current;
     pendingScrollPage.current = null;
     const frame = requestAnimationFrame(() => {
@@ -853,7 +854,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
       if (node) viewerElement.scrollTo({ top: node.offsetTop - pageSpacing });
     });
     return () => cancelAnimationFrame(frame);
-  }, [mode, pageSpacing, pdfState, manifestState, viewerElement]);
+  }, [mode, pageSpacing, pdfState, viewerElement]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -911,7 +912,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
     });
   };
 
-  const ready = pdfState === "ready" && manifestState === "ready";
+  const ready = pdfState === "ready";
   const progress = pageCount > 1 ? ((currentPage - 1) / (pageCount - 1)) * 100 : 0;
   const pageAreaWidth = Math.max(0, viewerWidth - pageSpacing * 2);
   // A sheet's visible edge is proportional to the book's length. Reserve room
@@ -1006,6 +1007,8 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
               }}><X size={16} /></button>
             </div>
             <nav aria-label="Chapters" className="reader-chapters">
+              {manifestState === "loading" && <p role="status">Loading chapter list…</p>}
+              {manifestState === "error" && <p role="status">{manifestError ?? "Could not load the chapter list."}</p>}
               {bookmarks.length > 0 && <div className="reader-bookmarks">
                 <p>BOOKMARKS</p><div>{[...bookmarks].sort((a, b) => a - b).map((page) =>
                   <button key={page} type="button" aria-label={`Go to bookmark, page ${page}`} onClick={() => {
@@ -1041,17 +1044,15 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
               const dx = touch.clientX - start.x; const dy = touch.clientY - start.y;
               if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) turnPage(dx < 0 ? 1 : -1);
             }}>
-            {manifestState === "error" || pdfState === "error" ? (
-              <ReaderMessageState title="Couldn’t open this book" description={manifestError ?? pdfError ?? "Please close the reader and try again."} />
+            {pdfState === "error" ? (
+              <ReaderMessageState title="Couldn’t open this book" description={pdfError ?? "Please close the reader and try again."} />
             ) : !ready ? (
               <div className="reader-loading" role="status">
                 <BookOpen size={30} strokeWidth={1.25} />
                 <span>
-                  {manifestState === "loading"
-                    ? "Finding the book’s chapters…"
-                    : pdfTransfer
-                      ? `Downloading book${pdfTransfer.total ? ` · ${Math.min(100, Math.round((pdfTransfer.loaded / pdfTransfer.total) * 100))}%` : ` · ${formatFileSize(pdfTransfer.loaded)}`}`
-                      : pdfLoadingStage === "open" ? "Opening pages…" : "Preparing your book…"}
+                  {pdfTransfer
+                    ? `Downloading book${pdfTransfer.total ? ` · ${Math.min(100, Math.round((pdfTransfer.loaded / pdfTransfer.total) * 100))}%` : ` · ${formatFileSize(pdfTransfer.loaded)}`}`
+                    : pdfLoadingStage === "open" ? "Opening pages…" : "Preparing your book…"}
                 </span>
                 <LoaderCircle size={16} className="animate-spin" />
               </div>
@@ -1085,7 +1086,7 @@ export function NcertBookReader({ book, className, actions }: NcertBookReaderPro
 
       <footer className="reader-footer">
         <div className="reader-rail-title" title={`${book.title} · ${book.classLabel}`}><strong>{book.title}</strong><span>{book.classLabel}</span></div>
-        <div className="reader-location"><span>{activeSection?.label ?? "Opening book…"}</span><span className="reader-key-hint" title="Use left and right arrow keys to turn pages">← →</span></div>
+        <div className="reader-location"><span>{activeSection?.label ?? (ready ? "Ready to read" : "Opening book…")}</span><span className="reader-key-hint" title="Use left and right arrow keys to turn pages">← →</span></div>
         <button type="button" className="reader-icon-button reader-bookmark-button" disabled={!ready}
           aria-label={bookmarks.includes(firstPage) ? "Remove bookmark" : "Bookmark page"}
           title={bookmarks.includes(firstPage) ? "Remove bookmark" : "Bookmark this page"}

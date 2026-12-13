@@ -100,14 +100,8 @@ function getSourceCacheKey(bookId: string): string {
   return `${getNcertSourceClient().mode}:${bookId}`;
 }
 
-function getCompiledBookPath(manifest: NcertBookManifest): string {
-  // Keep a cached PDF tied to the exact section order used by the reader index.
-  const signature = createHash("sha256")
-    .update(JSON.stringify(manifest.sections.map(({ href, startPage, pageCount, includeInFullBook }) =>
-      ({ href, startPage, pageCount, includeInFullBook }))))
-    .digest("hex")
-    .slice(0, 16);
-  return path.join(CACHE_DIR, "books", "live", `${manifest.book.id}-${signature}.pdf`);
+function getCompiledBookPath(bookId: string, signature: string): string {
+  return path.join(CACHE_DIR, "books", "live", `${bookId}-${signature}.pdf`);
 }
 
 function getBookFilename(book: NcertCatalogBook, withClassPrefix = false): string {
@@ -176,6 +170,18 @@ function compareArchiveEntries(
 
 type SectionAssetTarget = Pick<NcertManifestSection, "href" | "sourceType">;
 type SectionDraft = Omit<NcertManifestSection, "pageCount" | "startPage">;
+
+async function getArchiveBookData(bookId: string) {
+  const book = getBookOrThrow(bookId);
+  const archive = await getBookArchive(bookId);
+  const archiveEntries = Object.values(archive.files)
+    .filter((entry) => !entry.dir)
+    .sort((left, right) => compareArchiveEntries(book, left.name, right.name));
+  const archiveHasCover = archiveEntries.some((entry) => getEntrySuffix(book, entry.name) === "cc");
+  const cover = archiveHasCover ? undefined : await getCoverAsset(bookId);
+
+  return { archive, archiveEntries, archiveHasCover, book, cover };
+}
 
 async function getBookArchive(bookId: string): Promise<JSZip> {
   const cacheKey = getSourceCacheKey(bookId);
@@ -261,13 +267,7 @@ async function getAssetPageCount(asset: NcertAssetPayload): Promise<number> {
 }
 
 async function buildBookManifest(bookId: string): Promise<NcertBookManifest> {
-  const book = getBookOrThrow(bookId);
-  const archive = await getBookArchive(bookId);
-  const archiveEntries = Object.values(archive.files)
-    .filter((entry) => !entry.dir)
-    .sort((left, right) => compareArchiveEntries(book, left.name, right.name));
-  const archiveHasCover = archiveEntries.some((entry) => getEntrySuffix(book, entry.name) === "cc");
-  const cover = archiveHasCover ? undefined : await getCoverAsset(bookId);
+  const { archiveEntries, archiveHasCover, book, cover } = await getArchiveBookData(bookId);
   const warnings: string[] = [];
   const sectionDrafts: SectionDraft[] = [];
   const coverSource: NcertBookManifest["sourceSummary"]["coverSource"] = archiveHasCover
@@ -388,10 +388,14 @@ async function appendAsset(mergedPdf: PDFDocument, asset: NcertAssetPayload): Pr
 }
 
 async function buildCompiledBook(bookId: string): Promise<Buffer> {
-  const manifest = await getBookManifest(bookId);
+  const { archive, archiveEntries, book, cover } = await getArchiveBookData(bookId);
   const sourceMode = getNcertSourceClient().mode;
   let useDiskCache = sourceMode === "live";
-  const cachePath = getCompiledBookPath(manifest);
+  const signature = createHash("sha256")
+    .update(JSON.stringify({ entries: archiveEntries.map(({ name }) => name), cover: cover?.url ?? null }))
+    .digest("hex")
+    .slice(0, 16);
+  const cachePath = getCompiledBookPath(book.id, signature);
 
   if (useDiskCache) {
     try {
@@ -413,12 +417,20 @@ async function buildCompiledBook(bookId: string): Promise<Buffer> {
   try {
     const mergedPdf = await PDFDocument.create();
 
-    for (const section of manifest.sections) {
-      if (!section.includeInFullBook) {
-        continue;
-      }
+    if (cover) {
+      await appendAsset(mergedPdf, cover);
+    }
 
-      const asset = await loadSectionAsset(bookId, section);
+    for (const entry of archiveEntries) {
+      const file = archive.file(entry.name);
+      if (!file) {
+        throw new NcertServiceError(`Missing archive entry ${entry.name} for ${bookId}`, 404);
+      }
+      const asset: NcertAssetPayload = {
+        bytes: await file.async("uint8array"),
+        contentType: inferContentType(entry.name),
+        url: `${getZipUrl(book)}#${entry.name}`,
+      };
       await appendAsset(mergedPdf, asset);
     }
 
@@ -434,7 +446,7 @@ async function buildCompiledBook(bookId: string): Promise<Buffer> {
 
     return bytes;
   } catch (error) {
-    throw new NcertServiceError(`Could not compile ${manifest.book.title}.`, 500, { cause: error });
+    throw new NcertServiceError(`Could not compile ${book.title}.`, 500, { cause: error });
   }
 }
 
