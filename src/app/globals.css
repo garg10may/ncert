@@ -157,6 +157,18 @@
 .bookshelf-nook .no-scrollbar { padding: 1% 0 24px; }
 .shelf-row { gap: .55%; }
 .shelf-book { width: max(100px,7.828%); }
+.shelf-download {
+  position: absolute; bottom: 6px; right: 4px; z-index: 20;
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  background: #193c20f2; color: #fffaf1; border: 1px solid #fff9;
+  box-shadow: 0 2px 5px #23150254; transition: opacity .16s, background .16s;
+}
+.shelf-download:hover { background: #102c17; }
+.shelf-download:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+.bookshelf-nook .shelf-download:disabled { cursor: wait; }
+@media (hover: hover) and (pointer: fine) {
+  .shelf-book:not(:hover,:focus-within) .shelf-download:enabled { opacity: 0; pointer-events: none; }
+}
 .book-jacket {
   display: block; position: absolute; inset: 0; overflow: hidden; container-type: inline-size;
   text-align: center; color: #251712; background-color: #f5e5b7; background-size: 600% 200%;
@@ -181,6 +193,12 @@
   max-width: 92%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   background: #fff7e4; color: #2a241b; font: bold 11cqw/1.5 Georgia,serif;
   border-radius: 3px; box-shadow: 0 1px 4px #311e1045; padding: 1px 8%;
+}
+@media (hover: none), (pointer: coarse) {
+  .shelf-book .cover-caption {
+    left: 4%; bottom: 9px; transform: none; max-width: calc(92% - 36px);
+    padding-inline: 5%; font-size: min(11cqw,14px);
+  }
 }
 .cover-spine {
   position: absolute; inset: 0; pointer-events: none;
@@ -470,7 +488,7 @@
 }
 
 /* A tessellated paper surface curls over two stationary PDF snapshots. */
-.reader-turn { position: absolute; z-index: 1; pointer-events: none; isolation: isolate; }
+.reader-turn { position: absolute; inset: 0; z-index: 5; pointer-events: none; isolation: isolate; }
 .reader-turn canvas { display: block; width: 100%; height: 100%; }
 .reader-turn-base { position: absolute; top: 0; bottom: 0; width: 50%; background: white; }
 .reader-turn-left { left: 0; }
@@ -581,11 +599,64 @@
 }
 
 /* The boards and all cut edges share coordinates with the live sheets. */
-.reader-pages-spread,.reader-pages-single-spread {
+.reader-pages-spread {
   padding-inline: calc(var(--page-spacing) + var(--reader-left-depth)) calc(var(--page-spacing) + var(--reader-right-depth));
-
 }
-.reader-volume { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; isolation: isolate; }
+.reader-volume {
+  position: relative; display: grid; isolation: isolate;
+  grid-template-columns: repeat(2,var(--paper-width)); grid-template-rows: calc(var(--paper-height) + var(--reader-foot));
+  --closed: var(--board-drag, 0);
+  --hinge-motion: 520ms cubic-bezier(.32,.05,.25,1);
+  transition: transform var(--hinge-motion);
+}
+.reader-volume[data-closed] { --closed: var(--board-drag, 1); }
+.reader-volume:has([data-board=front]) { transform: translateX(calc(-25% * var(--closed))); }
+.reader-volume:has([data-board=back]) { transform: translateX(calc(25% * var(--closed))); }
+.reader-volume[data-dragging-board] { --hinge-motion: 0s; }
+.reader-pages-spread[data-draggable=true] { overflow: clip; }
+@media (prefers-reduced-motion: reduce) { .reader-volume { --hinge-motion: 0s; } }
+.reader-volume [data-face=lining] { z-index: 2; }
+.reader-volume[data-closed] [data-face=lining] { pointer-events: none; }
+.book-board {
+  position: absolute; inset: calc(var(--reader-foot) - 4px) 0 -4px -4px;
+  pointer-events: none; transform-style: preserve-3d;
+  transform-origin: right center;
+  transform: perspective(6400px) translateY(calc(-1 * var(--right-rise) * var(--closed))) rotateY(calc(180deg * var(--closed)));
+  transition: transform var(--hinge-motion);
+}
+.book-board[data-board=back] {
+  left: 0; right: -4px; transform-origin: left center;
+  transform: perspective(6400px) translateY(calc(-1 * var(--left-rise) * var(--closed))) rotateY(calc(-180deg * var(--closed)));
+}
+.board-outside,.board-lining {
+  position: absolute; inset: 0; backface-visibility: hidden;
+  background: var(--binding); border-radius: 4px;
+  box-shadow: 0 2px 1px #37240999, 0 5px 7px #20130444, 0 14px 23px -8px #30180b5c;
+}
+.board-lining::before {
+  content: ""; position: absolute; inset: 4px 0 4px 4px;
+  background: linear-gradient(100deg,#3e2a170c,transparent 40%,#a8947212),#f4edde;
+  box-shadow: inset 0 0 2px #59360b54;
+}
+[data-board=back] .board-lining::before { inset: 4px 4px 4px 0; }
+.book-reader[data-dark-paper=true] .board-lining::before { background: #272623; }
+.board-outside {
+  left: -4px; transform: rotateY(180deg); overflow: hidden; border-radius: 9px 4px 4px 9px;
+  background-image: repeating-linear-gradient(90deg,#ffffff0a 0 1px,transparent 1px 3px),
+    repeating-linear-gradient(0deg,#00000009 0 1px,transparent 1px 3px),
+    linear-gradient(115deg,#ffffff24,#00000012);
+}
+[data-board=back] .board-outside { left: 0; right: -4px; border-radius: 4px 9px 9px 4px; }
+.board-outside .book-jacket { box-shadow: none; border-radius: inherit; }
+.board-outside :is(.cover-spine,.cover-caption) { display: none; }
+.board-outside::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 1px 1px #fff9,inset 0 -2px 2px #21110057,inset 0 0 0 1px #2819102e;
+  background: linear-gradient(90deg,#170e0769, #fff4 1.5%,#fff1 2.5%,#20120733 4.1%,#21100361 4.6%,#fff5 5.2%,transparent 7%,transparent 99%,#21100330),
+    linear-gradient(120deg,#fff2,transparent 35%);
+}
+[data-board=back] .board-outside::after { transform: scaleX(-1); border-radius: 9px 4px 4px 9px; }
+.board-stamp { position: absolute; width: 11%; left: 44.5%; bottom: 8%; color: #26170c59; filter: drop-shadow(0 1px 0 #fff5); }
 .book-binding {
   position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
   color: var(--binding); pointer-events: none; z-index: -1;
@@ -600,18 +671,30 @@
 .book-reader[data-dark-paper=true] .reader-volume .page-surface { background: #262626; }
 /* Both boards lie on the same plane. Only the height of the paper
    changes. The inner corners always land on the common hinge. */
-.reader-volume [data-edge=left] { --rise: var(--left-rise); }
-.reader-volume [data-edge=right] { --rise: var(--right-rise); }
-.reader-volume .page-surface {
+.reader-volume [data-edge=left], .reader-turn-left { --rise: var(--left-rise); }
+.reader-volume [data-edge=right], .reader-turn-right { --rise: var(--right-rise); }
+.reader-volume .page-surface,.reader-turn-base {
   padding-block: calc(var(--reader-foot) - var(--rise)) var(--rise);
 }
-.reader-volume [data-edge=left] .page-surface { clip-path: var(--left-clip); }
-.reader-volume [data-edge=right] .page-surface { clip-path: var(--right-clip); }
+.reader-volume [data-edge=left] .page-surface,.reader-turn-left { clip-path: var(--left-clip); }
+.reader-volume [data-edge=right] .page-surface,.reader-turn-right { clip-path: var(--right-clip); }
+.reader-volume [data-edge] .board-outside .page-surface {
+  clip-path: none; padding: 0; background: var(--binding);
+}
+.book-reader[data-dark-paper=true] .board-outside canvas { filter: none; }
+/* The raised page covers the gutter. Its own hinge is lit in the shader. */
+.reader-volume::after { content: ""; z-index: 3; }
+.reader-volume::after,.reader-turn-gutter {
+  position: absolute; pointer-events: none;
+  inset: var(--reader-foot) 39% 0;
+  background: linear-gradient(90deg,transparent,#fff1 16%,#b8916a0e 32%,#80593227 45%,
+    #39230b52 49.7%,#26150373 50%,#39230b52 50.3%,#80593227 55%,#b8916a0e 68%,#fff1 84%,transparent);
+  opacity: calc(1 - var(--closed)); transition: opacity var(--hinge-motion);
+}
 .reader-pages-spread .page-surface::after,.reader-turn-base::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(90deg,#5638180a,transparent 5%,transparent 78%,#fff1 86%,#b8916a0e 92%,#80593227 98%,#39230b52);
+  background: linear-gradient(90deg,#5638180a,transparent 5%,transparent 95%,#5638180a);
 }
-.reader-pages-spread [data-edge=right] .page-surface::after,.reader-turn-right::after { transform: scaleX(-1); }
 .reader-turn-base { width: 50%; overflow: hidden; }
 .reader-pages[data-draggable=true] .reader-paper {
   touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;

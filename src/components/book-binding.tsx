@@ -1,7 +1,9 @@
 "use client";
 
+import { BookJacket } from "./book-jacket";
+import type { NcertCatalogBook } from "@/lib/ncert/types";
 import { leafOutline } from "@/lib/book-geometry";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 // Sample the cover once, favoring the outer edges over interior text and art.
 export function coverColor(source: HTMLImageElement | HTMLCanvasElement, tileIndex?: number) {
@@ -34,9 +36,9 @@ export function coverColor(source: HTMLImageElement | HTMLCanvasElement, tileInd
   return `rgb(${main.rgb.map(n => Math.round(n / main.score)).join(" ")})`;
 }
 
-type BindingProps = { id: string; foot: number; left: number; right: number; closed: boolean; dark: boolean };
+type BindingProps = { id: string; foot: number; left: number; right: number; dark: boolean; airborne?: number };
 
-export function BookBinding({ id, foot, left, right, closed, dark }: BindingProps) {
+export const BookBinding = memo(function BookBinding({ id, foot, left, right, dark, airborne }: BindingProps) {
   const ref = useRef<SVGSVGElement>(null);
   const [{ w, h }, resize] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
@@ -50,21 +52,26 @@ export function BookBinding({ id, foot, left, right, closed, dark }: BindingProp
 
   // The front, fore-edge and foot of every leaf share a single outer corner.
   // The buried ends of the leaves meet at the same point in the gutter.
-  const mid = closed ? (left ? w : 0) : w / 2;
-  const x0 = -left - 4, x1 = w + right + 4;
-  const width = closed ? w : mid;
+  const mid = w / 2;
+  // A board with no pages on it is rendered separately on its own hinge.
+  // Keep the boards fixed while the paper above them moves. The cleared
+  // space is shared equally because the spread is centred in the viewport.
+  const exposed = (airborne ?? 0) / 2;
+  const x0 = left || airborne !== undefined ? -left - exposed - 4 : mid - 3;
+  const x1 = right || airborne !== undefined ? w + right + exposed + 4 : mid + 3;
+  const width = mid;
   const outline = (depth: number, offset = 0) =>
-    leafOutline(width + offset, h, foot, depth - offset, closed);
+    leafOutline(width + offset, h, foot, depth - offset);
   const board = (offset: number) => {
     const y = foot + offset, bottom = h + 2 + offset;
-    const spine = closed ? "" : `H${mid+36} C${mid+13} ${bottom} ${mid+12} ${bottom+5} ${mid} ${bottom+5}
+    const spine = !left || !right ? "" : `H${mid+36} C${mid+13} ${bottom} ${mid+12} ${bottom+5} ${mid} ${bottom+5}
       S${mid-13} ${bottom} ${mid-36} ${bottom}`;
     return `M${x0+3} ${y} H${x1-3} q3 0 3 3 V${bottom-3} q0 3 -3 3
       ${spine} H${x0+3} q-3 0 -3 -3 V${y+3} q0 -3 3 -3 Z`;
   };
   function stack(depth: number, isLeft: boolean) {
     if (depth <= 0) return null;
-    const lines = Math.ceil(depth / 2.35);
+    const lines = Math.ceil(depth / 1.4);
     return <g transform={`translate(${mid} 0) scale(${isLeft ? -1 : 1} 1)`}>
       {Array.from({ length: lines }, (_, i) => (
         <path key={i} d={outline(depth, depth * (1-i/lines))}
@@ -92,7 +99,7 @@ export function BookBinding({ id, foot, left, right, closed, dark }: BindingProp
           <stop offset=".008" stopColor="#fff" stopOpacity=".24" />
           <stop offset=".02" stopColor="#000" stopOpacity=".08" />
           <stop offset=".47" stopColor="#000" stopOpacity=".1" />
-          <stop offset=".5" stopColor="#000" stopOpacity={closed ? ".1" : ".5"} />
+          <stop offset=".5" stopColor="#000" stopOpacity=".5" />
           <stop offset=".53" stopColor="#000" stopOpacity=".1" />
           <stop offset=".98" stopColor="#000" stopOpacity=".08" />
           <stop offset=".992" stopColor="#fff" stopOpacity=".24" />
@@ -104,11 +111,31 @@ export function BookBinding({ id, foot, left, right, closed, dark }: BindingProp
         <path d={board(2)} fill="#0006" stroke="#0005" strokeWidth="3" />
         <path d={board(0)} fill="currentColor" stroke="currentColor" strokeWidth="2" />
         <path d={board(0)} fill={`url(#${id})`} stroke="#fff4" />
-        {!closed && <path d={`M${mid-26} ${h} h52 Q${mid+13} ${h} ${mid+8} ${h+4}
+        {left > 0 && right > 0 && <path d={`M${mid-26} ${h} h52 Q${mid+13} ${h} ${mid+8} ${h+4}
           Q${mid} ${h+8} ${mid-8} ${h+4} Q${mid-13} ${h} ${mid-26} ${h}`} fill="#20150dbd" />}
         {stack(left, true)}
         {stack(right, false)}
       </g>}
     </svg>
+  );
+});
+
+// The inside lining and the outside jacket are opposite faces of a rigid board.
+export function BookBoard({ book, front, closed, children }: {
+  book: NcertCatalogBook; front: boolean; closed: boolean; children?: ReactNode;
+}) {
+  return (
+    <div className="book-board" data-board={front ? "front" : "back"}
+      role="img" aria-label={`${closed ? "" : "Inside "}${front ? "Front" : "Back"} cover of ${book.title}`}>
+      <div className="board-lining" />
+      <div className="board-outside">
+        {front ? children ?? <BookJacket book={book} caption={book.classLabel} eager /> : (
+          <svg className="board-stamp" viewBox="0 0 80 60" fill="currentColor" aria-hidden="true">
+            <path d="M1 8h4v42q20-4 35 4 15-8 35-4V8h4v49q-21-5-39 3Q21 54 1 57z"/>
+            <path d="M7 4Q26-3 39 7v44Q25 42 7 47zM73 4Q54-3 41 7v44Q55 42 73 47z"/>
+          </svg>
+        )}
+      </div>
+    </div>
   );
 }

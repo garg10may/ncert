@@ -124,15 +124,6 @@ function getClassShelves(catalog: NcertCatalogBook[]): Shelf[] {
   }).filter((shelf): shelf is Shelf => shelf !== null);
 }
 
-function orderSubjectBooks(books: NcertCatalogBook[]) {
-  const first = new Map<number, NcertCatalogBook>();
-  const preferred = ["kehb1", "lefl1"];
-  for (const book of [...books].sort(sortBooksWithinSubject)) {
-    if (!first.has(book.classValue) || preferred.includes(book.id)) first.set(book.classValue, book);
-  }
-  return [...first.values(), ...books.filter(book => first.get(book.classValue) !== book)];
-}
-
 function getSubjectShelves(catalog: NcertCatalogBook[]): Shelf[] {
   const booksBySubject = new Map<string, NcertCatalogBook[]>();
 
@@ -156,7 +147,7 @@ function getSubjectShelves(catalog: NcertCatalogBook[]): Shelf[] {
     .map(([label, books]) => ({
       id: `subject-${slugifyShelfLabel(label)}`,
       label,
-      books: orderSubjectBooks(books),
+      books: books.sort(sortBooksWithinSubject),
     }));
 }
 

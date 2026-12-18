@@ -33,19 +33,13 @@ export function NcertBookCover({
         type="button"
       >
         <BookJacket book={book} caption={caption} />
-        {isDownloading ? (
-          <div className="pointer-events-none absolute inset-x-2 top-2 z-30 flex justify-center">
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200/40 bg-stone-950/78 px-2.5 py-1 text-[0.56rem] font-semibold uppercase tracking-[0.18em] text-amber-50 shadow-[0_10px_24px_-16px_rgba(17,12,8,0.95)] backdrop-blur-sm">
-              <LoaderCircle className="size-3 animate-spin" />
-              Downloading
-            </span>
-          </div>
-        ) : null}
       </button>
 
       <button
         aria-label={`${isDownloading ? "Downloading" : "Download"} ${label} PDF`}
-        className="absolute top-2 left-2 z-20 inline-flex items-center gap-1 rounded-[999px] border border-white/12 bg-black/42 px-2 py-1 text-[0.6rem] uppercase tracking-[0.24em] text-white/90 opacity-0 shadow-[0_8px_18px_-14px_rgba(17,12,8,0.8)] transition duration-300 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 hover:bg-black/56 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200/80 disabled:cursor-wait disabled:bg-black/72 disabled:opacity-100 disabled:pointer-events-auto"
+        title={isDownloading ? "Downloading PDF…" : "Download PDF"}
+        aria-busy={isDownloading}
+        className="shelf-download"
         disabled={isDownloading}
         onClick={(event) => {
           event.stopPropagation();
@@ -53,8 +47,7 @@ export function NcertBookCover({
         }}
         type="button"
       >
-        {isDownloading ? <LoaderCircle className="size-3 animate-spin" /> : <Download className="size-3" />}
-        {isDownloading ? "Downloading" : "Download"}
+        {isDownloading ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}
       </button>
     </div>
   );
