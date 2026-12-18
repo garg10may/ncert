@@ -56,3 +56,22 @@ test("a cancelled prefetch does not cancel an overlapping turn or poison the pre
   await renderSheet(pdf, 3, layout, active.signal);
   assert.equal(renders, 2);
 });
+
+test("sharp renders are reused without replacing the turn preview", async t => {
+  globalThis.document = { createElement: () => ({}) };
+  t.after(() => { delete globalThis.document; });
+  let renders = 0;
+  const pdf = { getPage: async () => ({
+    getViewport: () => ({ width: 600, height: 800 }),
+    render() { renders++; return { promise: Promise.resolve(), cancel: assert.fail }; },
+  }) };
+  const layout = { width: 600, height: 800, crop: 0, fitWidth: false, zoom: 1 };
+  const draw = density => renderSheet(pdf, 2, layout, new AbortController().signal, density);
+  const preview = await draw(1);
+  const detail = await draw(1.5);
+  assert.notEqual(preview, detail);
+  assert.equal(detail.canvas.width, 900);
+  assert.equal(await draw(1.5), detail);
+  assert.equal(await draw(1), preview);
+  assert.equal(renders, 2);
+});

@@ -46,6 +46,15 @@ Covers are cached on the Vercel CDN. The reader requests ranges of the same PDF
 used for downloads and retains up to 1,024 one-MiB slices (1 GiB total) in browser
 Cache Storage, subject to device quota. Slices from least recently read editions
 are evicted first. Header and trailer reads overlap on opening.
+The reader restores the last page and layout per edition and keeps separate
+in-memory caches for turn previews and sharper page images (~32 MB each).
+After five seconds inside a book up to 48 MiB, the browser can use one
+low-priority Worker request from the first missing slice through the last.
+The request can include already cached slices between gaps. It skips known
+slow, cellular and data-saving connections and stops on close or tab hiding.
+A local 24-hour cooldown per edition limits retries. Browser data clearing
+resets it. Worker Free limits still apply to all requests across readers.
+
 Chapter links open the full PDF at the relevant page. The PDFs contain the
 cover, preliminary pages and numbered chapters. Separate supplementary files
 in the source ZIPs are outside the import.

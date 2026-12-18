@@ -528,15 +528,12 @@
 }
 .book-reader[data-theme=light] :is(.reader-toolbar,.reader-footer) { background: #fffaf1; border-color: #cfc6b7; }
 .reader-pages[data-opening=true] { visibility: hidden; }
-.reader-loading { position: absolute; inset: 0; pointer-events: none; gap: clamp(18px,4vw,48px); padding: 24px; color: var(--reader-ink); }
+.reader-loading { position: absolute; inset: 0; pointer-events: none; padding: 16px; color: var(--reader-ink); }
 .opening-cover {
-  position: relative; flex: none; width: min(28vw,23vh,185px); aspect-ratio: 7/10;
+  position: relative; flex: none; width: min(100%, 52dvh, 540px); aspect-ratio: 7/10;
   background: #2e543b center / 100% 100% no-repeat;
   border-radius: 3px; box-shadow: 3px 1px #fffbec,5px 2px #ad9f82,0 14px 20px -7px #2315026b;
 }
-.reader-loading strong { display: block; max-width: 16em; font: bold clamp(21px,3vw,38px)/1.1 var(--font-reading); margin-bottom: 10px; }
-.opening-track { margin-top: 25px; height: 4px; border-radius: 3px; background: #998e7a50; overflow: hidden; }
-.opening-track::before { content: ""; display: block; width: 48%; height: 100%; background: currentColor; animation: opening 1.2s ease-in-out infinite alternate; }
 
 .reader-pages-paged .reader-paper { position: relative; box-shadow: 0 1px 2px #281a0938,0 8px 20px -5px #281a094f; }
 .reader-pages-paged:not(.reader-pages-spread) .reader-paper::after {
@@ -545,7 +542,6 @@
 }
 .reader-page-loading { animation: reader-wait 180ms step-end; }
 @keyframes reader-wait { from { opacity: 0; } }
-@media(prefers-reduced-motion:reduce) { .opening-track::before { animation: none; } }
 
 /* The desktop reading rails expose six actions and an editable page counter. */
 .small-screen-tools { display: contents; }
@@ -585,18 +581,7 @@
   .reader-pagination form input { font: 21px Georgia,serif; width: 39px; background: transparent; color: inherit; }
   .reader-pagination .reader-icon-button svg { transform: rotate(90deg); width: 36px; height: 36px; }
 }
-.reader-loading { font: 500 clamp(16px,2.4vw,26px)/1.25 Georgia,serif; color: #183d20; }
-.reader-loading strong { max-width: 14em; font: bold clamp(24px,4.4vw,48px)/1.05 Georgia,serif; letter-spacing: -.045em; }
-.opening-track { height: 9px; border-radius: 6px; color: #265724; margin-top: 1.2em; }
-.opening-track::before { border-radius: inherit; width: 65%; }
-@keyframes opening { to { transform: translateX(54%); } }
-.opening-cover { width: min(30vw,34vh,193px); aspect-ratio: .7; }
-.opening-cover::after { content: none; }
 .opening-cover .book-jacket { box-shadow: 0 20px 22px -8px #37200b61,inset 4px 0 6px #2718074d; }
-@media(max-width: 540px) {
-  .reader-loading { flex-direction: column; text-align: center; }
-  .opening-cover { width: min(41vw,26vh); }
-}
 
 /* The boards and all cut edges share coordinates with the live sheets. */
 .reader-pages-spread {

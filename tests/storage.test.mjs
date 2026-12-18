@@ -5,7 +5,7 @@ import test from "node:test";
 import { tsImport } from "tsx/esm/api";
 import worker from "../cloudflare/reader.mjs";
 import { signBookUrl } from "../src/lib/ncert/storage.ts";
-import { readBookRange } from "../src/lib/book-ranges.ts";
+import { readBookRange, canFillBook, fillBook, CHUNK_SIZE } from "../src/lib/book-ranges.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const privateDer = privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
@@ -142,4 +142,56 @@ test("multi-slice reads are reusable and the 1 GiB cache protects recent books",
   assert.equal(entries.size, 1024);
   assert.equal(entries.has(oldest), false);
   assert.ok(entries.has(recentUrl + "&slice=0-1"));
+});
+
+test("background reads skip large files, slow links, cellular and data saver", () => {
+  assert.ok(canFillBook(48 * CHUNK_SIZE, { effectiveType: "4g", downlink: 10 }));
+  assert.equal(canFillBook(48 * CHUNK_SIZE + 1), false);
+  for (const link of [{ saveData: true }, { type: "cellular" }, { effectiveType: "3g" }, { downlink: 2 }]) {
+    assert.equal(canFillBook(10 * CHUNK_SIZE, link), false);
+  }
+});
+
+test("one background request fills gaps across stream boundaries and respects the cooldown", async t => {
+  const book = "/download?v=fill";
+  const length = 3 * CHUNK_SIZE + 7;
+  const slices = new Map([[book + "&slice=0-" + CHUNK_SIZE, new Response("cached")]]);
+  const settings = new Map();
+  const globals = {
+    navigator: { onLine: true, connection: { downlink: 10 } },
+    localStorage: { getItem: k => settings.get(k) ?? null, setItem: (k, v) => settings.set(k, v) },
+    caches: { open: async () => ({
+      match: async key => slices.get(key),
+      keys: async () => [...slices.keys()],
+      put: async (key, value) => slices.set(key, value),
+    }) },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => { if (old) Object.defineProperty(globalThis, key, old); else delete globalThis[key]; });
+  }
+  const mock = t.mock.method(globalThis, "fetch", async (target, options) => {
+    assert.equal(target, url);
+    assert.equal(options.priority, "low");
+    assert.equal(options.headers.Range, `bytes=${CHUNK_SIZE}-${length - 1}`);
+    const stream = new ReadableStream({ start(controller) {
+      controller.enqueue(new Uint8Array(CHUNK_SIZE - 1).fill(1));
+      controller.enqueue(new Uint8Array(CHUNK_SIZE + 8).fill(2));
+      controller.close();
+    } });
+    return new Response(stream, { status: 206, headers: {
+      "content-range": `bytes ${CHUNK_SIZE}-${length - 1}/${length}`,
+    } });
+  });
+  const fill = () => fillBook(book, length, url, new AbortController().signal);
+  await fill();
+  assert.equal(slices.size, 4);
+  const first = new Uint8Array(await [...slices.values()][1].arrayBuffer());
+  assert.equal(first[0], 1);
+  assert.equal(first.at(-1), 2);
+  assert.equal((await [...slices.values()][3].arrayBuffer()).byteLength, 7);
+  slices.clear();
+  await fill();
+  assert.equal(mock.mock.callCount(), 1);
 });

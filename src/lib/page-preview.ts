@@ -45,20 +45,22 @@ async function draw(pdf: ReaderDocument, number: number, layout: PageLayout, sig
 
 type Preview = Awaited<ReturnType<typeof draw>>;
 type Entry = { promise: Promise<Preview>; controller: AbortController; readers: number; pixels: number };
-const caches = new WeakMap<ReaderDocument, Map<string, Entry>>();
+const previews = new WeakMap<ReaderDocument, Map<string, Entry>>();
+const details = new WeakMap<ReaderDocument, Map<string, Entry>>();
 
 // A prefetch, curl and live page may all need the same bitmap. Cancel unfinished
-// work only when the last consumer leaves. Retain at most ~32 MB of previews.
+// work only when the last consumer leaves. Budget ~32 MB each for previews
+// and sharp pages, so refinements never evict upcoming turn surfaces.
 export async function renderSheet(pdf: ReaderDocument, number: number, layout: PageLayout, signal: AbortSignal, density = 1) {
   signal.throwIfAborted();
-  if (density > 1) return draw(pdf, number, layout, signal, density);
+  const caches = density > 1 ? details : previews;
   const cache = caches.get(pdf) ?? new Map<string, Entry>();
   caches.set(pdf, cache);
-  const key = [number, layout.width, layout.height, layout.zoom, layout.crop, layout.fitWidth].join(":");
+  const key = [number, density, layout.width, layout.height, layout.zoom, layout.crop, layout.fitWidth].join(":");
   let entry = cache.get(key);
   if (!entry) {
     const controller = new AbortController();
-    const promise = draw(pdf, number, layout, controller.signal, 1);
+    const promise = draw(pdf, number, layout, controller.signal, density);
     const item = { controller, promise, readers: 0, pixels: 0 };
     entry = item;
     void promise.then(({ canvas }) => {

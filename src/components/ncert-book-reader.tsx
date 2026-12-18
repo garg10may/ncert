@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import {
   BookOpen,
   Bookmark,
@@ -221,14 +221,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [completedRenderToken, setCompletedRenderToken] = useState<string | null>(null);
-  const [isNearViewport, setIsNearViewport] = useState(eager || pageNumber <= 2);
+  const [isNearViewport, setIsNearViewport] = useState(eager);
   const [pageHeight, setPageHeight] = useState(DEFAULT_PAGE_HEIGHT);
   const [pageWidth, setPageWidth] = useState(DEFAULT_PAGE_WIDTH);
   const [renderFailure, setRenderFailure] = useState<{
     message: string;
     token: string;
   } | null>(null);
-  const [shouldRender, setShouldRender] = useState(eager || pageNumber <= 2);
+  const [shouldRender, setShouldRender] = useState(eager);
 
   const renderToken =
     shouldRender && isNearViewport && viewerWidth > 0 && viewerHeight > 0
@@ -418,7 +418,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
   const [manifest, setManifest] = useState<NcertBookManifest | null>(null);
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [manifestState, setManifestState] = useState<ReaderLoadState>(book ? "loading" : "idle");
-  const [openingProgress, setOpeningProgress] = useState("");
+  const resumePage = useRef(1);
   const [opening, setOpening] = useState(true);
   const finishOpening = useCallback(() => setOpening(false), []);
   const [indexOpen, setIndexOpen] = useState(false);
@@ -541,7 +541,8 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
   const sections = useMemo(() => manifest?.sections ?? [], [manifest]);
   const pageCount = pdfDocument?.numPages ?? 0;
   const hasCover = sections[0]?.kind === "cover" && pageCount > 1;
-  const model = useMemo(() => bookLayout(pageCount, hasCover), [pageCount, hasCover]);
+  // A single placeholder leaf lets the real cover mount before metadata arrives.
+  const model = useMemo(() => pageCount ? bookLayout(pageCount, hasCover) : bookLayout(2, true), [pageCount, hasCover]);
   const spread = model.at(currentPage);
   const pdfPage = Math.min(pageCount || 1, Math.max(1, currentPage));
   const firstPage = mode === "spread" ? spread.first : pdfPage;
@@ -557,7 +558,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     let cancelled = false;
     // Keep the boards the same size as the paper, even when the jacket
     // photograph has a different aspect ratio or the last reverse is blank.
-    void pdfDocument.getPage(model.front + 1).then(page => {
+    void pdfDocument.getPage(Math.min(pdfDocument.numPages, Math.max(resumePage.current, model.front + 1))).then(page => {
       const { width, height } = page.getViewport({ scale: 1 });
       if (!cancelled) setTrim({ width, height });
     }).catch(() => { /* The page renderer reports any PDF errors. */ });
@@ -572,19 +573,20 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     void loadPdfJs()
       .then((pdf) => {
         if (cancelled) return;
-        const nextDocument = openReaderDocument(pdf, manifest, (loaded, total) => {
-          setOpeningProgress(total > 0 ? `${Math.min(100, Math.round(loaded / total * 100))}%` : `${Math.ceil(loaded / 1024)} KB`);
-        });
+        const nextDocument = openReaderDocument(pdf, manifest);
         document = nextDocument;
         try {
           const start = manifest.sections[0]?.kind === "cover" ? 1 : 0;
           turnTarget.current = start;
           setCurrentPage(start);
           const saved = JSON.parse(localStorage.getItem(`ncert-reader:${bookId}`) ?? "null");
-          if (saved && typeof saved === "object") {
+          if (saved && typeof saved === "object" && (!saved.edition || saved.edition === manifest.pdfHref)) {
             const page = Number.isInteger(saved.page) ? Math.max(1, Math.min(nextDocument.numPages, saved.page)) : 1;
-            turnTarget.current = page;
-            setCurrentPage(page);
+            resumePage.current = page;
+            const position = saved.end === "back" ? nextDocument.numPages + 2 : page;
+            turnTarget.current = position;
+            setCurrentPage(position);
+            if (saved.mode === "page" || saved.mode === "spread") setMode(saved.mode);
             if (saved.mode === "scroll") {
               setMode("scroll");
               pendingScrollPage.current = page;
@@ -597,6 +599,8 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
           }
         } catch { /* Reading remains available when browser storage is disabled. */ }
 
+        // A closed board can be used immediately, even while the sheet behind it loads.
+        if (turnTarget.current > nextDocument.numPages) setOpening(false);
         setPdfDocument(nextDocument);
         setPdfState("ready");
       })
@@ -620,9 +624,10 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     if (!bookId || pdfState !== "ready") return;
     try {
       localStorage.setItem(`ncert-reader:${bookId}`, JSON.stringify({ page: pdfPage, mode: chosenMode,
+        edition: manifest?.pdfHref, end: mode === "spread" ? spread.closed : null,
         spacing: pageSpacing, crop: pageCrop, fitWidth, bookmarks }));
     } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [bookId, pdfState, pdfPage, chosenMode, pageSpacing, pageCrop, fitWidth, bookmarks]);
+  }, [bookId, pdfState, pdfPage, chosenMode, manifest, mode, spread.closed, pageSpacing, pageCrop, fitWidth, bookmarks]);
 
   const navigate = useCallback((next: number) => {
     if (!pageCount) return;
@@ -676,23 +681,50 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     width: layoutWidth, height: layoutHeight, crop: pageCrop, fitWidth, zoom: renderZoom,
   }), [layoutWidth, layoutHeight, pageCrop, fitWidth, renderZoom]);
 
+  const reading = !!pdfDocument && !opening && (mode === "spread" ? !spread.closed : pdfPage > model.front);
   useEffect(() => {
-    if (!pdfDocument || mode === "scroll" || !viewerWidth || zoom > 1 || fitWidth) return;
-    // The page behind the closed cover is already mounted. Wait for the
-    // reader to open the book before fetching the following spreads.
-    if (mode === "spread" && spread.closed) return;
+    if (!reading || !manifest?.pdfHref || !manifest.pdfBytes || !manifest.signedPdfUrl) return;
+    const { pdfHref, pdfBytes, signedPdfUrl } = manifest;
+    const controller = new AbortController();
+    const stop = () => { if (document.hidden) controller.abort(); };
+    document.addEventListener("visibilitychange", stop);
+    const timer = window.setTimeout(() => {
+      if (document.hidden || controller.signal.aborted) return;
+      void import("@/lib/book-ranges")
+        .then(({ fillBook }) => fillBook(pdfHref, pdfBytes, signedPdfUrl, controller.signal))
+        .catch(() => { /* Foreground reads remain independent of optional storage. */ });
+    }, 5000);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", stop);
+      controller.abort();
+    };
+  }, [reading, manifest]);
+
+  useEffect(() => {
+    if (!pdfDocument || !reading || mode === "scroll" || !viewerWidth || zoom > 1 || fitWidth) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      const distance = mode === "spread" ? 4 : 3;
-      for (let i = 1; i <= distance; i++) {
-        const number = direction === "forward" ? lastPage + i : firstPage - i;
-        if (number < 1 || number > pageCount || controller.signal.aborted) break;
-        try { await renderSheet(pdfDocument, number, layout, controller.signal); }
-        catch { break; }
+      const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+      if (connection?.saveData) return;
+      const slow = connection?.effectiveType && connection.effectiveType !== "4g";
+      const step = mode === "spread" ? 2 : 1;
+      const ahead = direction === "forward";
+      // Prepare the next turn first, then the following turn and a quick reversal.
+      for (const offset of slow ? [1] : [1, 2, -1]) {
+        if (controller.signal.aborted || document.hidden) return;
+        const forward = offset > 0 ? ahead : !ahead;
+        const start = forward ? lastPage + 1 : firstPage - 1;
+        const pages = Array.from({ length: step }, (_, i) =>
+          start + (forward ? 1 : -1) * ((Math.abs(offset) - 1) * step + i))
+          .filter(n => n > (mode === "spread" ? model.front : 0) && n <= pageCount);
+        try {
+          await Promise.all(pages.map(n => renderSheet(pdfDocument, n, layout, controller.signal)));
+        } catch { break; }
       }
     }, 100);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [pdfDocument, mode, spread.closed, viewerWidth, zoom, fitWidth, layout, direction, firstPage, lastPage, pageCount]);
+  }, [pdfDocument, reading, mode, model.front, viewerWidth, zoom, fitWidth, layout, direction, firstPage, lastPage, pageCount]);
 
   const turnPage = useCallback(async (delta: number) => {
     if (!pageCount) return;
@@ -737,7 +769,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
 
   const draggable = mode === "spread" && !fitWidth && zoom <= 1;
   const drag = useSheetDrag({
-    enabled: draggable && !opening && !activeTurn,
+    enabled: draggable && !!pdfDocument && (!opening || !!spread.closed) && !activeTurn,
     model, spread, geometry, pdf: pdfDocument, layout, layoutKey: turnLayoutKey,
     onTurn: setPageTurn,
     onLand: async (page, prepared, controller) => {
@@ -764,15 +796,13 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     viewerElement?.scrollTo({ top: 0, left: 0 });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!viewerElement || mode !== "scroll" || pdfState !== "ready" || manifestState !== "ready" || pendingScrollPage.current === null) return;
-    const page = pendingScrollPage.current;
+    // Position before IntersectionObserver starts drawing pages at the top.
+    const node = pageRefs.current.get(pendingScrollPage.current);
+    if (!node) return;
+    viewerElement.scrollTo({ top: node.offsetTop - pageSpacing });
     pendingScrollPage.current = null;
-    const frame = requestAnimationFrame(() => {
-      const node = pageRefs.current.get(page);
-      if (node) viewerElement.scrollTo({ top: node.offsetTop - pageSpacing });
-    });
-    return () => cancelAnimationFrame(frame);
   }, [mode, pageSpacing, pdfState, manifestState, viewerElement]);
 
   useEffect(() => {
@@ -836,6 +866,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
   };
 
   const ready = pdfState === "ready" && manifestState === "ready";
+  const showJacket = opening && !(mode === "spread" && spread.closed);
   const progress = pageCount > 1 ? ((pdfPage - 1) / (pageCount - 1)) * 100 : 0;
   const atStart = mode === "spread" ? spread.closed === "front" : firstPage <= 1;
   const atEnd = mode === "spread" ? spread.closed === "back" : lastPage >= pageCount;
@@ -991,7 +1022,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
             }}>
             {manifestState === "error" || pdfState === "error" ? (
               <ReaderMessageState title="Couldn’t open this book" description={manifestError ?? pdfError ?? "Please close the reader and try again."} />
-            ) : ready && pdfDocument ? (
+            ) : ready || mode === "spread" ? (
               <div className={cn("reader-pages", mode === "scroll" ? "reader-pages-scroll" : "reader-pages-paged",
                 mode === "spread" && "reader-pages-spread")}
                 data-direction={direction}
@@ -1001,7 +1032,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
                   "--reader-foot": `${foot}px`, "--binding": binding,
                 } as CSSProperties}
                 data-draggable={draggable}
-                data-opening={opening}
+                data-opening={showJacket}
                 key={mode === "scroll" ? "scroll" : "paged"}>
                 <ReaderVolume volumeRef={volumeRef} geometry={mode === "spread" ? geometry : null}
                   closed={spread.closed} turn={activeTurn} viewport={viewerElement}
@@ -1018,14 +1049,14 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
                       } : undefined}>
                       {draggable && <span className="reader-stack-grip" aria-hidden="true"
                         title="Drag across to turn several sheets. Slide up or down first to adjust." />}
-                      {typeof pageNumber === "number" ? (
+                      {typeof pageNumber === "number" && pdfDocument ? (
                         <PdfPageCanvas onSettled={finishOpening} fitWidth={fitWidth} crop={pageCrop} eager={mode !== "scroll"} displayZoom={zoom}
                           outputScaleLimit={mode === "spread" ? 1.5 : Infinity} pageNumber={pageNumber} pdfDocument={pdfDocument}
                           renderZoom={renderZoom} scrollRoot={viewerElement}
                           viewerHeight={layoutHeight} viewerWidth={layoutWidth} />
                       ) : pageNumber === "lining" ? (
                         <BookBoard book={book} front={slot === 0} closed={!!spread.closed}>
-                          {slot === 0 && hasCover && sections[0].href.endsWith(".pdf") ? (
+                          {pdfDocument && slot === 0 && hasCover && sections[0].href.endsWith(".pdf") ? (
                             <PdfPageCanvas onSettled={finishOpening} fitWidth={false} crop={0} eager displayZoom={zoom}
                               outputScaleLimit={1.5} pageNumber={1} pdfDocument={pdfDocument}
                               renderZoom={renderZoom} scrollRoot={viewerElement} viewerHeight={layoutHeight} viewerWidth={layoutWidth} />
@@ -1038,15 +1069,9 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
               </div>
             ) : null}
           </div>
-          {opening && manifestState !== "error" && pdfState !== "error" && (
-            <div className="reader-loading" role="status">
-              <div className="opening-cover"><BookJacket eager book={book} caption={`Class ${book.classValue}`} /></div>
-              <div>
-                <strong>{book.title}</strong>
-                <span>Textbook for {book.classLabel}</span>
-                <div className="opening-track" />
-                <span>{openingProgress ? `Opening pages · ${openingProgress}` : "Preparing your book…"}</span>
-              </div>
+          {showJacket && manifestState !== "error" && pdfState !== "error" && (
+            <div className="reader-loading" role="status" aria-label={`Opening ${book.title}`}>
+              <div className="opening-cover"><BookJacket eager book={book} caption={book.classLabel} /></div>
             </div>
           )}
           {drag.hint && <output className="reader-drag-hint">{drag.hint}</output>}

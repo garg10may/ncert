@@ -83,3 +83,72 @@ export async function readBookRange(url: string, length: number, begin: number, 
   }
   return bytes;
 }
+
+type Link = { saveData?: boolean; effectiveType?: string; downlink?: number; type?: string };
+
+export function canFillBook(length: number, link?: Link) {
+  return length > CHUNK_SIZE && length <= 48 * CHUNK_SIZE &&
+    !link?.saveData && link?.type !== "cellular" &&
+    (!link?.effectiveType || link.effectiveType === "4g") &&
+    (link?.downlink === undefined || link.downlink >= 5);
+}
+
+// One low-priority read, from the first gap through the last. R2 doesn't
+// support multiple ranges in one request. Keep completed slices on cancellation.
+export async function fillBook(url: string, length: number, signed: string, signal: AbortSignal) {
+  const link = (navigator as Navigator & { connection?: Link }).connection;
+  if (!canFillBook(length, link) || !navigator.onLine || typeof caches === "undefined") return;
+  const expires = Number(new URL(signed).searchParams.get("expires"));
+  if (!(expires * 1000 > Date.now() + 120_000)) return;
+  const guard = "ncert-fill:" + url;
+  if (Date.now() - Number(localStorage.getItem(guard)) < 86400000) return;
+  const estimate = await navigator.storage?.estimate?.();
+  if (estimate?.quota && estimate.quota - (estimate.usage ?? 0) < length * 2) return;
+
+  const cache = await caches.open("ncert-pdf-ranges-v1");
+  const missing = new Map<number, string>();
+  for (let start = 0; start < length; start += CHUNK_SIZE) {
+    const key = url + "&slice=" + start + "-" + Math.min(length, start + CHUNK_SIZE);
+    if (!(await cache.match(key))) missing.set(start, key);
+    signal.throwIfAborted();
+  }
+  if (!missing.size) return;
+  const begin = Math.min(...missing.keys());
+  const end = Math.min(length, Math.max(...missing.keys()) + CHUNK_SIZE);
+  localStorage.setItem(guard, String(Date.now()));
+  const response = await fetch(signed, {
+    signal, priority: "low", headers: { Range: `bytes=${begin}-${end - 1}` },
+  });
+  if (response.status !== 206 || response.headers.get("content-range") !== `bytes ${begin}-${end - 1}/${length}`) {
+    await response.body?.cancel();
+    return;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  let start = begin;
+  let used = 0;
+  const buffer = new Uint8Array(CHUNK_SIZE);
+  try {
+    while (start < end) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (let offset = 0; offset < value.length && start < end;) {
+        signal.throwIfAborted();
+        const size = Math.min(CHUNK_SIZE, end - start);
+        const count = Math.min(size - used, value.length - offset);
+        buffer.set(value.subarray(offset, offset + count), used);
+        used += count;
+        offset += count;
+        if (used === size) {
+          const key = missing.get(start);
+          if (key) await cache.put(key, new Response(buffer.subarray(0, size)));
+          start += size;
+          used = 0;
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    await trimCache(cache);
+  }
+}
