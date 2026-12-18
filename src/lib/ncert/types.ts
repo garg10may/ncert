@@ -50,13 +50,16 @@ export type NcertManifestSection = {
 
 export type NcertBookManifest = {
   book: NcertCatalogBook;
+  pdfHref?: string;
+  pdfBytes?: number;
+  signedPdfUrl?: string;
   previewHref?: string;
   zipHref?: string;
   sections: NcertManifestSection[];
   assemblyNotes: string[];
   warnings: string[];
   sourceSummary: {
-    zipHref: string;
+    zipHref?: string;
     coverSource: "none" | "external-asset";
     sectionCount: number;
   };

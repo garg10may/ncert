@@ -1,3 +1,4 @@
+import { storedManifest } from "@/lib/ncert/stored-books";
 import { NextResponse } from "next/server";
 
 import { createNcertErrorResponse } from "@/lib/ncert/route-response";
@@ -11,9 +12,11 @@ export async function GET(
 ) {
   try {
     const { bookId } = await context.params;
-    const manifest = await getBookManifest(bookId);
+    const manifest = storedManifest(bookId) ?? await getBookManifest(bookId);
 
-    return NextResponse.json(manifest);
+    return NextResponse.json(manifest, manifest.pdfHref ? {
+      headers: { "cache-control": "private, max-age=900" },
+    } : undefined);
   } catch (error) {
     return createNcertErrorResponse(error);
   }

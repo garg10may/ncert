@@ -8,6 +8,7 @@ import sanitizeFilename from "sanitize-filename";
 
 import { NcertServiceError, toNcertServiceError } from "@/lib/ncert/errors";
 import { getNcertCatalogBook } from "@/lib/ncert/catalog";
+import { chapterCodes } from "@/lib/ncert/chapters";
 import {
   getNcertSourceClient,
   getZipUrl,
@@ -145,18 +146,7 @@ async function getEntryAsset(bookId: string, entryName: string): Promise<NcertAs
 
 async function getDirectBookData(bookId: string) {
   const book = getBookOrThrow(bookId);
-  const chapterRange = book.routeQuery.match(/=(\d+)-(\d+)/);
-  if (!chapterRange) {
-    throw new NcertServiceError(`Could not determine the chapter range for ${book.title}.`, 500);
-  }
-
-  const firstChapter = Number(chapterRange[1]) + 1;
-  const lastChapter = Number(chapterRange[2]);
-  const entryNames = [
-    `${book.routeKey}ps.pdf`,
-    ...Array.from({ length: Math.max(0, lastChapter - firstChapter + 1) }, (_, index) =>
-      `${book.routeKey}${String(firstChapter + index).padStart(2, "0")}.pdf`),
-  ];
+  const entryNames = chapterCodes(book).map(code => `${book.routeKey}${code}.pdf`);
   const [cover, entries] = await Promise.all([
     getCoverAsset(bookId),
     Promise.all(entryNames.map((entryName) => getEntryAsset(bookId, entryName))),

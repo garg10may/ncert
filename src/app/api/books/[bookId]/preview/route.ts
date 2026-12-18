@@ -1,3 +1,4 @@
+import { storedCover } from "@/lib/ncert/stored-books";
 import { NextResponse } from "next/server";
 
 import { createNcertErrorResponse } from "@/lib/ncert/route-response";
@@ -11,6 +12,8 @@ export async function GET(
 ) {
   try {
     const { bookId } = await context.params;
+    const cover = await storedCover(bookId);
+    if (cover) return cover;
     const asset = await getPreviewAsset(bookId);
 
     return new NextResponse(new Uint8Array(asset.bytes), {

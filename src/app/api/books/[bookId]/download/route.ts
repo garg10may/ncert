@@ -1,3 +1,4 @@
+import { storedUrl } from "@/lib/ncert/stored-books";
 import { createHash } from "node:crypto";
 
 import { createNcertErrorResponse } from "@/lib/ncert/route-response";
@@ -13,6 +14,13 @@ export async function GET(
 ) {
   try {
     const { bookId } = await context.params;
+    const location = storedUrl(bookId);
+    if (location) {
+      return new Response(null, {
+        status: 307,
+        headers: { location, "cache-control": "private, max-age=2700" },
+      });
+    }
     const url = new URL(request.url);
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
     const bytes = await getCompiledBook(bookId);

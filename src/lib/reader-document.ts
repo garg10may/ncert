@@ -15,9 +15,13 @@ export function openReaderDocument(pdf: PdfJs, manifest: NcertBookManifest,
   worker ??= pdf.PDFWorker.create({ port: pdf.GlobalWorkerOptions.workerPort ?? undefined });
   const tasks = new Map<string, PDFDocumentLoadingTask>();
   const sections = manifest.sections.filter(section => section.includeInFullBook);
+  const numPages = sections.reduce((total, section) => total + section.pageCount, 0);
+  if (manifest.pdfHref && manifest.pdfBytes) {
+    return openStoredDocument(pdf, worker, manifest.pdfHref, manifest.pdfBytes, numPages, manifest.signedPdfUrl);
+  }
   let closed = false;
   return {
-    numPages: sections.reduce((total, section) => total + section.pageCount, 0),
+    numPages,
     async getPage(number) {
       if (closed) throw new DOMException("Reader closed", "AbortError");
       const section = sections.find(s => number >= s.startPage && number < s.startPage + s.pageCount);
@@ -50,6 +54,51 @@ export function openReaderDocument(pdf: PdfJs, manifest: NcertBookManifest,
       closed = true;
       for (const task of tasks.values()) void task.destroy();
       tasks.clear();
+    },
+  };
+}
+
+// Start directly with a range request. PDF.js otherwise issues a full GET
+// before learning the file size, even when that size is already in our index.
+function openStoredDocument(pdf: PdfJs, sharedWorker: PDFWorker, url: string,
+  length: number, numPages: number, signedUrl?: string): ReaderDocument {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let task: PDFDocumentLoadingTask | undefined;
+  let failure: Error | undefined;
+  const pending = import("./book-ranges").then(({ readBookRange, CHUNK_SIZE }) => {
+    signal.throwIfAborted();
+    const range = new pdf.PDFDataRangeTransport(length, null);
+    range.abort = () => controller.abort();
+    range.requestDataRange = (begin, end) => {
+      void readBookRange(url, length, begin, end, signal, signedUrl).then(bytes => {
+        if (!signal.aborted) range.onDataRange(begin, bytes);
+      }).catch(error => {
+        if (signal.aborted) return;
+        failure = error;
+        controller.abort();
+        void task?.destroy();
+      });
+    };
+    task = pdf.getDocument({
+      range, length, rangeChunkSize: CHUNK_SIZE, disableStream: true, disableAutoFetch: true,
+      wasmUrl: "/pdfjs/wasm/", worker: sharedWorker,
+    });
+    return task.promise;
+  });
+  void pending.catch(() => {}); // The reader can close before its first getPage.
+  return {
+    numPages,
+    async getPage(number) {
+      if (number < 1 || number > numPages) throw new RangeError(`Unknown page ${number}`);
+      if (failure) throw failure;
+      signal.throwIfAborted();
+      try { return await (await pending).getPage(number); }
+      catch (error) { throw failure ?? error; }
+    },
+    destroy() {
+      controller.abort();
+      void task?.destroy();
     },
   };
 }

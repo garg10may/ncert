@@ -504,7 +504,6 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
     const abortController = new AbortController();
 
     void fetch(`/api/books/${bookId}/manifest`, {
-      cache: "no-store",
       signal: abortController.signal,
     })
       .then(async (response) => {
@@ -679,6 +678,9 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
 
   useEffect(() => {
     if (!pdfDocument || mode === "scroll" || !viewerWidth || zoom > 1 || fitWidth) return;
+    // The page behind the closed cover is already mounted. Wait for the
+    // reader to open the book before fetching the following spreads.
+    if (mode === "spread" && spread.closed) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       const distance = mode === "spread" ? 4 : 3;
@@ -690,7 +692,7 @@ export function NcertBookReader({ book, className, closeAction, downloadAction }
       }
     }, 100);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [pdfDocument, mode, viewerWidth, zoom, fitWidth, layout, direction, firstPage, lastPage, pageCount]);
+  }, [pdfDocument, mode, spread.closed, viewerWidth, zoom, fitWidth, layout, direction, firstPage, lastPage, pageCount]);
 
   const turnPage = useCallback(async (delta: number) => {
     if (!pageCount) return;

@@ -122,6 +122,9 @@ function requestBuffer(
   attempts = 0,
   received = Buffer.alloc(0),
 ): Promise<Buffer> {
+  // Very large chapters can need many resumes. Keep a smaller retry budget
+  // for failures before any bytes have arrived.
+  const maxAttempts = Math.min(100, 12 + Math.floor(received.length / (1024 * 1024)));
   if (redirects > 5) {
     return Promise.reject(new NcertServiceError(`Too many redirects while requesting ${url}`, 502));
   }
@@ -182,7 +185,7 @@ function requestBuffer(
           settled = true;
 
           const partial = Buffer.concat([received, ...chunks]);
-          if (attempts >= 12) {
+          if (attempts >= maxAttempts || (attempts >= 12 && !chunks.length)) {
             reject(new NcertServiceError(`NCERT download was interrupted for ${url}`, 502, { cause: error }));
             return;
           }
@@ -208,7 +211,7 @@ function requestBuffer(
               : null;
 
           if (expectedLength !== null && complete.length < expectedLength) {
-            if (attempts >= 12) {
+            if (attempts >= maxAttempts || (attempts >= 12 && !chunks.length)) {
               reject(new NcertServiceError(`NCERT download was incomplete for ${url}`, 502));
               return;
             }
