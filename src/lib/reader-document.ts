@@ -70,8 +70,16 @@ function openStoredDocument(pdf: PdfJs, sharedWorker: PDFWorker, url: string,
     signal.throwIfAborted();
     const range = new pdf.PDFDataRangeTransport(length, null);
     range.abort = () => controller.abort();
+    // PDF.js reads the header, then the trailer to locate the cross-reference
+    // table. Start the trailer now so these round trips can overlap.
+    const tail = Math.floor((length - 1) / CHUNK_SIZE) * CHUNK_SIZE;
+    let trailer = tail ? readBookRange(url, length, tail, length, signal, signedUrl) : undefined;
+    void trailer?.catch(() => {}); // May close before the trailer is requested.
     range.requestDataRange = (begin, end) => {
-      void readBookRange(url, length, begin, end, signal, signedUrl).then(bytes => {
+      const prefetched = begin === tail && end === length ? trailer : undefined;
+      if (prefetched) trailer = undefined;
+      const request = prefetched ?? readBookRange(url, length, begin, end, signal, signedUrl);
+      void request.then(bytes => {
         if (!signal.aborted) range.onDataRange(begin, bytes);
       }).catch(error => {
         if (signal.aborted) return;

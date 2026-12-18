@@ -43,7 +43,9 @@ one-hour, file-specific links. The website does not require a password.
 
 The shelf and reader use the committed metadata in `src/lib/ncert/library.json`.
 Covers are cached on the Vercel CDN. The reader requests ranges of the same PDF
-used for downloads and retains up to 64 one-MiB slices in browser Cache Storage.
+used for downloads and retains up to 1,024 one-MiB slices (1 GiB total) in browser
+Cache Storage, subject to device quota. Slices from least recently read editions
+are evicted first. Header and trailer reads overlap on opening.
 Chapter links open the full PDF at the relevant page. The PDFs contain the
 cover, preliminary pages and numbered chapters. Separate supplementary files
 in the source ZIPs are outside the import.

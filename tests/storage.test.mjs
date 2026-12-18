@@ -109,3 +109,37 @@ test("a broken range cannot silently download the entire PDF", async t => {
   }));
   await assert.rejects(readBookRange("/book?v=1", 100, 5, 9, signal), /Incomplete/);
 });
+
+test("multi-slice reads are reusable and the 1 GiB cache protects recent books", async t => {
+  const size = 1024 * 1024;
+  const entries = new Map();
+  const recentUrl = "https://example.org/download?v=recent";
+  const oldest = "https://example.org/download?v=old&slice=0-1";
+  entries.set(recentUrl + "&slice=0-1", new Response("x"));
+  entries.set(oldest, new Response("y"));
+  for (let i = 0; i < 1021; i++) entries.set("https://example.org/download?v=other&slice=" + i, null);
+  const original = globalThis.caches;
+  globalThis.caches = { open: async () => ({
+    put: async (key, value) => entries.set(key, value),
+    match: async key => entries.get(key)?.clone(),
+    keys: async () => [...entries.keys()].map(url => ({ url })),
+    delete: async entry => entries.delete(entry.url),
+  }) };
+  t.after(() => { if (original) globalThis.caches = original; else delete globalThis.caches; });
+  const data = new Uint8Array(size + 1);
+  data[size] = 42;
+  const mock = t.mock.method(globalThis, "fetch", async () => new Response(data, {
+    status: 206, headers: { "content-range": `bytes 0-${size}/${size + 1}` },
+  }));
+  const signal = new AbortController().signal;
+  const read = (url, begin, end) => readBookRange(url, data.length, begin, end, signal);
+  await read(recentUrl, 0, 1);
+  const book = "https://example.org/download?v=new";
+  await read(book, 0, data.length);
+  assert.deepEqual(await read(book, size, data.length), new Uint8Array([42]));
+  assert.deepEqual(await read(book, 0, data.length), data);
+  assert.equal(mock.mock.callCount(), 1);
+  assert.equal(entries.size, 1024);
+  assert.equal(entries.has(oldest), false);
+  assert.ok(entries.has(recentUrl + "&slice=0-1"));
+});
